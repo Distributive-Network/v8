@@ -15,8 +15,11 @@
 
 namespace v8::internal::trap_handler {
 
+// Disabled for builds where the trap handler breaks cross-compilation.
+#if defined(DCP_DISABLE_WASM_TRAP_HANDLER)
+#define V8_TRAP_HANDLER_SUPPORTED false
 // X64 on Linux, Windows, MacOS, FreeBSD.
-#if V8_HOST_ARCH_X64 && V8_TARGET_ARCH_X64 &&                        \
+#elif V8_HOST_ARCH_X64 && V8_TARGET_ARCH_X64 &&                        \
     ((V8_OS_LINUX && !V8_OS_ANDROID) || V8_OS_WIN || V8_OS_DARWIN || \
      V8_OS_FREEBSD)
 #define V8_TRAP_HANDLER_SUPPORTED true
