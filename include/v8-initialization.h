@@ -383,6 +383,14 @@ class V8_EXPORT V8 {
   static void SetFatalMemoryErrorCallback(OOMErrorCallback callback);
 
   /**
+   * Allows the host application to limit the memory that V8 commits for
+   * WebAssembly memory and for resizable buffers. Call it before creating any
+   * isolate.
+   */
+  static void SetBackingStoreCommitCallback(
+      BackingStoreCommitCallback callback);
+
+  /**
    * Get statistics about the shared memory usage.
    */
   static void GetSharedMemoryStatistics(SharedMemoryStatistics* statistics);

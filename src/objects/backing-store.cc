@@ -4,6 +4,7 @@
 
 #include "src/objects/backing-store.h"
 
+#include <atomic>
 #include <cstring>
 #include <optional>
 
@@ -152,6 +153,45 @@ BackingStore::BackingStore(void* buffer_start, size_t byte_length,
   flags_.store(flags, std::memory_order_relaxed);
 }
 
+namespace {
+
+std::atomic<v8::BackingStoreCommitCallback> g_commit_callback{nullptr};
+
+// Asks the embedder whether {length} more bytes may be committed.
+bool RequestCommit(size_t length, bool is_wasm_memory) {
+  v8::BackingStoreCommitCallback callback =
+      g_commit_callback.load(std::memory_order_relaxed);
+  return callback == nullptr || length == 0 ||
+         callback(static_cast<int64_t>(length), is_wasm_memory);
+}
+
+// As above, but collects garbage and asks again if the embedder refuses.
+bool RequestCommitWithRetry(Isolate* isolate, size_t length,
+                            bool is_wasm_memory) {
+  auto request = [=] { return RequestCommit(length, is_wasm_memory); };
+  if (request()) return true;
+  if (isolate == nullptr) return false;
+  return isolate->heap()->allocator()->RetryCustomAllocate(
+      request, AllocationType::kOld,
+      GarbageCollectionReason::kAllocationFailure);
+}
+
+// Tells the embedder that {length} bytes are no longer committed.
+void ReportRelease(size_t length, bool is_wasm_memory) {
+  v8::BackingStoreCommitCallback callback =
+      g_commit_callback.load(std::memory_order_relaxed);
+  if (callback != nullptr && length != 0) {
+    callback(-static_cast<int64_t>(length), is_wasm_memory);
+  }
+}
+
+}  // namespace
+
+// static
+void BackingStore::SetCommitCallback(v8::BackingStoreCommitCallback callback) {
+  g_commit_callback.store(callback, std::memory_order_relaxed);
+}
+
 BackingStore::~BackingStore() {
   GlobalBackingStoreRegistry::Unregister(this);
 
@@ -184,6 +224,7 @@ BackingStore::~BackingStore() {
                 reinterpret_cast<void*>(region.begin()), region.size());
     }
 #endif
+    ReportRelease(RoundUp(byte_length(), AllocatePageSize()), is_wasm_memory());
   };
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -384,9 +425,14 @@ std::unique_ptr<BackingStore> BackingStore::TryAllocateAndPartiallyCommitMemory(
   //--------------------------------------------------------------------------
   size_t committed_byte_length = initial_pages * page_size;
   auto commit_memory = [&] {
-    return committed_byte_length == 0 ||
-           SetPermissions(page_allocator, buffer_start, committed_byte_length,
-                          PageAllocator::kReadWrite);
+    if (committed_byte_length == 0) return true;
+    if (!RequestCommit(committed_byte_length, is_wasm_memory)) return false;
+    if (SetPermissions(page_allocator, buffer_start, committed_byte_length,
+                       PageAllocator::kReadWrite)) {
+      return true;
+    }
+    ReportRelease(committed_byte_length, is_wasm_memory);
+    return false;
   };
   if (!gc_retry(commit_memory)) {
     TRACE_BS("BSw:try   failed to set permissions (%p, %zu)\n", buffer_start,
@@ -566,9 +612,17 @@ std::optional<size_t> BackingStore::GrowWasmMemoryInPlace(Isolate* isolate,
 
   size_t new_length = new_pages * wasm::kWasmPageSize;
 
+  // A shared memory is locked here, so no garbage collection for it.
+  if (!RequestCommitWithRetry(is_shared() ? nullptr : isolate,
+                              new_length - old_length, true)) {
+    wasm::WasmEngine::set_had_nondeterminism();
+    return {};
+  }
+
   // Try to adjust the permissions on the memory.
   if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_, new_length,
                          PageAllocator::kReadWrite)) {
+    ReportRelease(new_length - old_length, true);
     // This is a nondeterministic failure; mark as such in the WasmEngine (for
     // differential fuzzing).
     wasm::WasmEngine::set_had_nondeterminism();
@@ -649,6 +703,8 @@ BackingStore::ResizeOrGrowResult BackingStore::ResizeInPlace(
               PageAllocator::kNoAccess)) {
         return kFailure;
       }
+      ReportRelease(old_committed_length - new_committed_length,
+                    is_wasm_memory());
     }
 
     // Changing the byte length wouldn't strictly speaking be needed, since
@@ -663,9 +719,16 @@ BackingStore::ResizeOrGrowResult BackingStore::ResizeInPlace(
     return kSuccess;
   }
 
+  const size_t additional_length =
+      new_committed_length - RoundUp(byte_length(), page_size);
+  if (!RequestCommitWithRetry(isolate, additional_length, is_wasm_memory())) {
+    return kFailure;
+  }
+
   // Try to adjust the permissions on the memory.
   if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_,
                          new_committed_length, PageAllocator::kReadWrite)) {
+    ReportRelease(additional_length, is_wasm_memory());
     return kFailure;
   }
 
@@ -712,9 +775,14 @@ BackingStore::ResizeOrGrowResult BackingStore::GrowInPlace(
       return kSuccess;
     }
 
+    const size_t additional_length =
+        new_committed_length - RoundUp(old_byte_length, page_size);
+    if (!RequestCommit(additional_length, is_wasm_memory())) return kFailure;
+
     // Try to adjust the permissions on the memory.
     if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_,
                            new_committed_length, PageAllocator::kReadWrite)) {
+      ReportRelease(additional_length, is_wasm_memory());
       return kFailure;
     }
 
@@ -724,6 +792,7 @@ BackingStore::ResizeOrGrowResult BackingStore::GrowInPlace(
       // Successfully updated both the length and permissions.
       break;
     }
+    ReportRelease(additional_length, is_wasm_memory());
   }
   return kSuccess;
 }

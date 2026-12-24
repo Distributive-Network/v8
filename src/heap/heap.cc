@@ -2808,8 +2808,11 @@ void* Heap::AllocateExternalBackingStore(
   if (result || always_allocate()) {
     return result;
   }
+  // Most garbage buffers are young, and an embedder can refuse a buffer to keep
+  // within a limit of its own. kYoung runs two minor GCs, then two full GCs, and
+  // then the last-resort GC, with a retry after each.
   std::ignore = allocator()->RetryCustomAllocate(
-      [&]() { return result = allocate(byte_length); }, AllocationType::kOld,
+      [&]() { return result = allocate(byte_length); }, AllocationType::kYoung,
       GarbageCollectionReason::kAllocationFailure);
   return result;
 }

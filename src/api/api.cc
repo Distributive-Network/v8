@@ -6666,6 +6666,11 @@ void v8::V8::SetFatalMemoryErrorCallback(
   g_oom_error_callback = oom_error_callback;
 }
 
+void v8::V8::SetBackingStoreCommitCallback(
+    v8::BackingStoreCommitCallback callback) {
+  i::BackingStore::SetCommitCallback(callback);
+}
+
 void v8::V8::SetEntropySource(EntropySource entropy_source) {
   base::RandomNumberGenerator::SetEntropySource(entropy_source);
 }

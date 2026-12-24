@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "include/v8-array-buffer.h"
+#include "include/v8-callbacks.h"
 #include "include/v8-internal.h"
 #include "src/base/bit-field.h"
 #include "src/handles/handles.h"
@@ -94,6 +95,10 @@ class V8_EXPORT_PRIVATE BackingStore : public BackingStoreBase {
       void* allocation_base, size_t allocation_length,
       v8::BackingStore::DeleterCallback deleter, void* deleter_data,
       SharedFlag shared);
+
+  // Set the embedder's callback for committing and releasing the memory of Wasm
+  // and resizable backing stores.
+  static void SetCommitCallback(v8::BackingStoreCommitCallback callback);
 
   // Create an empty backing store.
   static std::unique_ptr<BackingStore> EmptyBackingStore(SharedFlag shared);

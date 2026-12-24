@@ -239,6 +239,21 @@ using OOMErrorCallbackWithData = void (*)(const char* location,
                                           const OOMDetails& details,
                                           void* data);
 
+/**
+ * Called before V8 commits memory for WebAssembly memory or for a resizable
+ * ArrayBuffer or growable SharedArrayBuffer, and after it releases some. Such
+ * memory does not come from the ArrayBuffer::Allocator.
+ *
+ * |delta| is the number of bytes about to be committed, or less than 0 for
+ * bytes released. Returning false refuses the memory, which V8 handles as it
+ * does a failed allocation; the result for a release is ignored. The callback
+ * must not call into V8 other than to get heap statistics or to change the heap
+ * limit. Releases can come from any thread.
+ */
+using BackingStoreCommitCallback = bool (*)(int64_t delta, bool is_wasm_memory);
+
+#define V8_HAS_BACKING_STORE_COMMIT_CALLBACK 1
+
 using MessageCallback = void (*)(Local<Message> message, Local<Value> data);
 
 // --- Tracing ---
